@@ -13,6 +13,8 @@ on:
       - 'services/__init__.py'
       - 'services/thumbnail.py'
       - 'services/scene_motion.py'
+      - 'services/captions.py'
+      - 'services/story_video.py'
       - '.github/workflows/ambient_worker.yml'
       - 'api/queue-render.js'
       - 'api/upload-image.js'

@@ -6,6 +6,8 @@ from PIL import Image, ImageStat
 import requests
 from services.thumbnail import generate_thumbnail
 from services.scene_motion import make_scene_overlay
+from services.captions import add_captions, captions_from_payload
+from services.story_video import render_story, story_seconds
 
 SUPABASE_URL=os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY=os.environ['SUPABASE_SERVICE_ROLE_KEY']
@@ -93,14 +95,16 @@ def audio_filter(kind):
  if kind=='cafe':return 'anoisesrc=color=brown:amplitude=0.045:sample_rate=44100,lowpass=f=2400,highpass=f=100,volume=0.68'
  return 'anoisesrc=color=brown:amplitude=0.038:sample_rate=44100,lowpass=f=900,volume=0.68'
 
-def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=None):
+def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=None,width=1280,height=720):
  duration=max(15.0,min(float(duration_hours or 1.0)*3600,6*3600)); audio_duration=duration+2
+ size=f'{width}:{height}'
  inputs=['-loop','1','-i',str(image),'-f','lavfi','-t',str(audio_duration),'-i',audio_filter(sound_kind)]
  if scene_overlay: inputs += ['-stream_loop','-1','-i',str(scene_overlay)]
+ atail='[1:a]atrim=0:%s,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st=%s:d=1,loudnorm=I=-15:LRA=7:TP=-1.5[a]'%(audio_duration,duration-1)
  if scene_overlay:
-  filter_complex='[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2[base];[2:v]scale=1280:720:flags=bilinear[scene];[base][scene]overlay=shortest=1:format=auto,format=yuv420p[v];[1:a]atrim=0:%s,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st=%s:d=1,loudnorm=I=-15:LRA=7:TP=-1.5[a]'%(audio_duration,duration-1)
+  filter_complex=f'[0:v]scale={size}:force_original_aspect_ratio=decrease,pad={size}:(ow-iw)/2:(oh-ih)/2[base];[2:v]scale={size}:flags=bilinear[scene];[base][scene]overlay=shortest=1:format=auto,format=yuv420p[v];'+atail
  else:
-  filter_complex='[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v];[1:a]atrim=0:%s,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st=%s:d=1,loudnorm=I=-15:LRA=7:TP=-1.5[a]'%(audio_duration,duration-1)
+  filter_complex=f'[0:v]scale={size}:force_original_aspect_ratio=decrease,pad={size}:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v];'+atail
  cmd=['ffmpeg','-y',*inputs,'-filter_complex',filter_complex,'-map','[v]','-map','[a]','-t',str(duration),'-r','30','-c:v','libx264','-preset','veryfast','-crf','28','-pix_fmt','yuv420p','-profile:v','main','-level','4.0','-c:a','aac','-b:a','128k','-ar','44100','-movflags','+faststart','-progress','pipe:1','-nostats',str(output)]
  proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
  last_progress=42
@@ -118,7 +122,7 @@ def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=
  if not output.exists() or output.stat().st_size < 1024: raise RuntimeError('FFmpeg reported success but produced an empty or tiny MP4.')
  if job_id: update_job(job_id,progress=75)
 
-def validate_mp4(path,duration_hours):
+def validate_mp4(path,duration_hours,width=1280,height=720):
  if not path.exists(): raise RuntimeError('Rendered MP4 does not exist.')
  size=path.stat().st_size
  if size < 10240: raise RuntimeError(f'Rendered MP4 is suspiciously small ({size} bytes).')
@@ -131,14 +135,14 @@ def validate_mp4(path,duration_hours):
  video=next((s for s in streams if s.get('codec_type')=='video'),None); audio=next((s for s in streams if s.get('codec_type')=='audio'),None)
  if not video: raise RuntimeError('Rendered MP4 has no video stream.')
  if video.get('codec_name')!='h264': raise RuntimeError(f'Rendered MP4 video codec is {video.get("codec_name")}, expected h264.')
- if int(video.get('width') or 0)!=1280 or int(video.get('height') or 0)!=720: raise RuntimeError('Rendered MP4 has unexpected video dimensions.')
+ if int(video.get('width') or 0)!=width or int(video.get('height') or 0)!=height: raise RuntimeError(f'Rendered MP4 has unexpected video dimensions: {video.get("width")}x{video.get("height")}.')
  if audio and audio.get('codec_name')!='aac': raise RuntimeError(f'Rendered MP4 audio codec is {audio.get("codec_name")}, expected aac.')
  duration=float(fmt.get('duration') or 0); expected=max(15.0,float(duration_hours or 1.0)*3600)
  if duration < min(expected*0.98,expected-1): raise RuntimeError(f'Rendered MP4 duration is too short: {duration:.2f}s vs expected about {expected:.2f}s.')
  decode=['ffmpeg','-v','error','-i',str(path),'-map','0:v:0','-map','0:a:0?','-f','null','-']
  d=subprocess.run(decode,capture_output=True,text=True,timeout=max(180,int(duration/2)))
  if d.returncode!=0: raise RuntimeError(f'Rendered MP4 decode validation failed: {d.stderr[-4000:]}')
- print(f'Validated MP4: {size/1024/1024:.1f} MB, {duration/3600:.2f}h, h264/aac, 1280x720')
+ print(f'Validated MP4: {size/1024/1024:.1f} MB, {duration/3600:.2f}h, h264/aac, {width}x{height}')
 
 def _public_url(storage_path): return f'{SUPABASE_URL}/storage/v1/object/public/{BUCKET}/{storage_path}'
 
@@ -181,14 +185,40 @@ def claim_job(job_id=None):
  if not rows:return None
  job=rows[0]; update_job(job['id'],status='processing',progress=5); return job
 
+def process_story(job):
+ job_id=job['id']; payload=job.get('payload') or {}; story=payload.get('story') or {}; title=str(payload.get('title') or 'Illustrated Story'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED STORIES')
+ scenes_in=story.get('scenes') or []
+ if not scenes_in: raise ValueError('Story render job has no scenes.')
+ W,H=(720,1280) if str(payload.get('orientation','portrait')).lower()=='portrait' else (1280,720)
+ with tempfile.TemporaryDirectory(prefix='socialized-') as td:
+  root=Path(td); scenes=[]
+  update_job(job_id,progress=10)
+  for i,sc in enumerate(scenes_in):
+   img=root/f'scene_{i:02d}.jpg'; download_image(str(sc.get('image_url') or ''),img)
+   spec={k:v for k,v in sc.items() if k!='image_url'}; spec['image']=str(img); scenes.append(spec)
+   update_job(job_id,progress=10+int(25*(i+1)/len(scenes_in)))
+  output=root/'story.mp4'; thumb=root/'thumbnail.jpg'
+  render_story(scenes,output,W,H,ambience=bool(story.get('ambience',True)))
+  update_job(job_id,progress=70)
+  validate_mp4(output,story_seconds(scenes)/3600,W,H)
+  generate_thumbnail(Path(scenes[0]['image']),thumb,title,label); update_job(job_id,progress=78)
+  video_path=f'jobs/{job_id}/story.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'
+  video_url=upload(output,video_path,'video/mp4',job_id,78,94); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,94,99)
+  update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':story_seconds(scenes),'scene_count':len(scenes),'orientation':'portrait' if H>W else 'landscape','kind':'illustrated_story'})
+
 def process(job):
+ if (job.get('payload') or {}).get('story'): return process_story(job)
  job_id=job['id']; payload=job.get('payload') or {}; image_url=str(payload.get('image_url') or ''); duration_hours=float(payload.get('duration_hours',1.0)); title=str(payload.get('title') or 'Ambient World'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED AMBIENT WORLDS')
+ W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
  with tempfile.TemporaryDirectory(prefix='socialized-') as td:
   root=Path(td); image=root/'environment.jpg'; output=root/'ambient.mp4'; thumb=root/'thumbnail.jpg'; scene=None
   update_job(job_id,progress=10); download_image(image_url,image); update_job(job_id,progress=25); sound_kind,sound_source=choose_sound(image,title); update_job(job_id,progress=30); generate_thumbnail(image,thumb,title,label); update_job(job_id,progress=35)
   if sound_kind in {'rain','snow','fireplace','candle','forest','cafe'}:
-   scene=root/'scene_overlay.mov'; make_scene_overlay(scene,sound_kind); update_job(job_id,progress=42)
-  run_ffmpeg(image,output,duration_hours,sound_kind,scene,job_id); validate_mp4(output,duration_hours); update_job(job_id,progress=76)
+   scene=root/'scene_overlay.mov'; make_scene_overlay(scene,sound_kind,width=W//2,height=H//2); update_job(job_id,progress=42)
+  run_ffmpeg(image,output,duration_hours,sound_kind,scene,job_id,W,H); cap_spec=payload.get('captions')
+  if cap_spec:
+   burned=root/'ambient_captioned.mp4'; add_captions(output,burned,captions_from_payload(cap_spec,max(15.0,float(duration_hours or 1.0)*3600))); burned.replace(output); print('Captions burned in.')
+  validate_mp4(output,duration_hours,W,H); update_job(job_id,progress=76)
   video_path=f'jobs/{job_id}/ambient.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'; video_url=upload(output,video_path,'video/mp4',job_id,76,96); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,96,99)
   motion={'rain':'falling_rain','snow':'falling_snow','fireplace':'fire_glow','candle':'candle_flicker','forest':'forest_sway','cafe':'rising_steam'}.get(sound_kind,'static')
   update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_hours':duration_hours,'soundscape':sound_kind,'sound_source':sound_source,'loop_ready':True,'visual_motion':motion})

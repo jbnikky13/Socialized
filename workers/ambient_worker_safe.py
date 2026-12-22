@@ -28,26 +28,33 @@ def _encode_to_target(src, dst, duration, video_kbps, audio_kbps, width, height,
     if p.returncode!=0: raise RuntimeError(f'Compression failed: {p.stderr[-4000:]}')
 
 
-def _upgrade_to_1080(path, job_id=None):
+def _dims(path):
+    p=subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','csv=p=0:s=x',str(path)], capture_output=True, text=True, timeout=60)
+    if p.returncode!=0: raise RuntimeError(f'Could not read video dimensions: {p.stderr[-500:]}')
+    w,h=p.stdout.strip().split('x')
+    return int(w),int(h)
+
+
+def _upgrade_to_1080(path, job_id=None, tw=1920, th=1080):
     duration=_duration(path)
     temp=path.with_name(f'{path.stem}.1080.mp4')
     print(f'Upgrading sleep video to 1920x1080: {duration/3600:.2f}h')
     # A 30fps slow encode caused the previous failure after exactly 30 minutes.
     # Sleep footage does not need 30fps; 24fps + veryfast is substantially faster
     # while remaining visually smooth and keeps the upgrade within the workflow budget.
-    _encode_to_target(path,temp,duration,1600,96,1920,1080,24,preset='veryfast',timeout=3300)
+    _encode_to_target(path,temp,duration,1600,96,tw,th,24,preset='veryfast',timeout=3300)
     temp.replace(path)
     if job_id: base.update_job(job_id, progress=84)
 
 
-def _shrink_video(path, job_id):
+def _shrink_video(path, job_id, profiles=None):
     limit=int(MAX_VIDEO_MB*0.90*1024*1024)
     if path.stat().st_size <= limit: return
     duration=_duration(path)
     target_total_kbps=max(160,int((limit*8)/(duration*1000)))
     audio_kbps=64 if target_total_kbps>=240 else 48
     video_kbps=max(80,target_total_kbps-audio_kbps-5)
-    profiles=[(1920,1080,24),(1920,1080,20),(1280,720,24)]
+    profiles=profiles or [(1920,1080,24),(1920,1080,20),(1280,720,24)]
     for idx,(w,h,fps) in enumerate(profiles,1):
         temp=path.with_name(f'{path.stem}.safe{idx}.mp4')
         print(f'Sleep-video size encode {idx}: duration={duration/3600:.2f}h total={target_total_kbps}kbps video={video_kbps}k audio={audio_kbps}k {w}x{h}@{fps}')
@@ -66,8 +73,13 @@ def _shrink_video(path, job_id):
 
 def safe_upload(path, storage_path, content_type, job_id=None, progress_start=75, progress_end=95):
     if content_type=='video/mp4':
-        _upgrade_to_1080(path, job_id or '')
-        _shrink_video(path, job_id or '')
+        w,h=_dims(path)
+        if h>w:
+            big=(1080,1920); profiles=[(1080,1920,24),(1080,1920,20),(720,1280,24)]
+        else:
+            big=(1920,1080); profiles=[(1920,1080,24),(1920,1080,20),(1280,720,24)]
+        _upgrade_to_1080(path, job_id or '', *big)
+        _shrink_video(path, job_id or '', profiles)
         if job_id: base.update_job(job_id, progress=88)
     url=f'{SUPABASE_URL}/storage/v1/object/{BUCKET}/{storage_path}'
     size=path.stat().st_size

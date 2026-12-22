@@ -70,6 +70,8 @@ else:
     hours = float(ambient["duration"].split()[0])
     image = st.file_uploader("Upload the 16:9 environment image", type=["png", "jpg", "jpeg", "webp"], key="ambient_image")
     st.caption(f"Target: {hours:g} hour(s) · {ambient['world']} · {ambient['weather']} · {ambient['use_case']}")
+    orientation = st.selectbox("Orientation", ["Landscape 16:9", "Portrait 9:16"], key="ambient_orientation")
+    caption_text = st.text_area("On-screen captions (optional, one per line, spread evenly across the video)", "", height=120, key="ambient_captions")
 
     if st.button("🌧️ Queue GitHub Render", type="primary", use_container_width=True):
         if not image:
@@ -102,6 +104,10 @@ else:
                     "weather": ambient.get("weather"),
                     "use_case": ambient.get("use_case")
                 }
+                caption_lines = [line.strip() for line in caption_text.splitlines() if line.strip()]
+                if caption_lines:
+                    payload["captions"] = {"lines": caption_lines}
+                payload["orientation"] = "portrait" if orientation.startswith("Portrait") else "landscape"
                 row = sb.table("render_jobs").insert({
                     "campaign_id": st.session_state.get("ambient_campaign", {}).get("id"),
                     "job_type": "ambient_render",
