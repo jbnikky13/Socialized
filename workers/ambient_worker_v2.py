@@ -6,6 +6,7 @@ from PIL import Image, ImageStat
 import requests
 from services.thumbnail import generate_thumbnail
 from services.scene_motion import make_scene_overlay
+from services.captions import add_captions, captions_from_payload
 
 SUPABASE_URL=os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY=os.environ['SUPABASE_SERVICE_ROLE_KEY']
@@ -188,7 +189,10 @@ def process(job):
   update_job(job_id,progress=10); download_image(image_url,image); update_job(job_id,progress=25); sound_kind,sound_source=choose_sound(image,title); update_job(job_id,progress=30); generate_thumbnail(image,thumb,title,label); update_job(job_id,progress=35)
   if sound_kind in {'rain','snow','fireplace','candle','forest','cafe'}:
    scene=root/'scene_overlay.mov'; make_scene_overlay(scene,sound_kind); update_job(job_id,progress=42)
-  run_ffmpeg(image,output,duration_hours,sound_kind,scene,job_id); validate_mp4(output,duration_hours); update_job(job_id,progress=76)
+  run_ffmpeg(image,output,duration_hours,sound_kind,scene,job_id); cap_spec=payload.get('captions')
+  if cap_spec:
+   burned=root/'ambient_captioned.mp4'; add_captions(output,burned,captions_from_payload(cap_spec,max(15.0,float(duration_hours or 1.0)*3600))); burned.replace(output); print('Captions burned in.')
+  validate_mp4(output,duration_hours); update_job(job_id,progress=76)
   video_path=f'jobs/{job_id}/ambient.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'; video_url=upload(output,video_path,'video/mp4',job_id,76,96); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,96,99)
   motion={'rain':'falling_rain','snow':'falling_snow','fireplace':'fire_glow','candle':'candle_flicker','forest':'forest_sway','cafe':'rising_steam'}.get(sound_kind,'static')
   update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_hours':duration_hours,'soundscape':sound_kind,'sound_source':sound_source,'loop_ready':True,'visual_motion':motion})
