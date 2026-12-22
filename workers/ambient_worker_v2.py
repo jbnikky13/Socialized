@@ -7,6 +7,7 @@ import requests
 from services.thumbnail import generate_thumbnail
 from services.scene_motion import make_scene_overlay
 from services.captions import add_captions, captions_from_payload
+from services.story_video import render_story, story_seconds
 
 SUPABASE_URL=os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY=os.environ['SUPABASE_SERVICE_ROLE_KEY']
@@ -184,7 +185,29 @@ def claim_job(job_id=None):
  if not rows:return None
  job=rows[0]; update_job(job['id'],status='processing',progress=5); return job
 
+def process_story(job):
+ job_id=job['id']; payload=job.get('payload') or {}; story=payload.get('story') or {}; title=str(payload.get('title') or 'Illustrated Story'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED STORIES')
+ scenes_in=story.get('scenes') or []
+ if not scenes_in: raise ValueError('Story render job has no scenes.')
+ W,H=(720,1280) if str(payload.get('orientation','portrait')).lower()=='portrait' else (1280,720)
+ with tempfile.TemporaryDirectory(prefix='socialized-') as td:
+  root=Path(td); scenes=[]
+  update_job(job_id,progress=10)
+  for i,sc in enumerate(scenes_in):
+   img=root/f'scene_{i:02d}.jpg'; download_image(str(sc.get('image_url') or ''),img)
+   spec={k:v for k,v in sc.items() if k!='image_url'}; spec['image']=str(img); scenes.append(spec)
+   update_job(job_id,progress=10+int(25*(i+1)/len(scenes_in)))
+  output=root/'story.mp4'; thumb=root/'thumbnail.jpg'
+  render_story(scenes,output,W,H,ambience=bool(story.get('ambience',True)))
+  update_job(job_id,progress=70)
+  validate_mp4(output,story_seconds(scenes)/3600,W,H)
+  generate_thumbnail(Path(scenes[0]['image']),thumb,title,label); update_job(job_id,progress=78)
+  video_path=f'jobs/{job_id}/story.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'
+  video_url=upload(output,video_path,'video/mp4',job_id,78,94); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,94,99)
+  update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':story_seconds(scenes),'scene_count':len(scenes),'orientation':'portrait' if H>W else 'landscape','kind':'illustrated_story'})
+
 def process(job):
+ if (job.get('payload') or {}).get('story'): return process_story(job)
  job_id=job['id']; payload=job.get('payload') or {}; image_url=str(payload.get('image_url') or ''); duration_hours=float(payload.get('duration_hours',1.0)); title=str(payload.get('title') or 'Ambient World'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED AMBIENT WORLDS')
  W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
  with tempfile.TemporaryDirectory(prefix='socialized-') as td:
