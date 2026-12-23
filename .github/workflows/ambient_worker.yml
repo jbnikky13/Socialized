@@ -17,6 +17,7 @@ on:
       - 'services/story_video.py'
       - 'services/remix_video.py'
       - 'services/stick_figure.py'
+      - 'services/character_dance.py'
       - '.github/workflows/ambient_worker.yml'
       - 'api/queue-render.js'
       - 'api/upload-image.js'
