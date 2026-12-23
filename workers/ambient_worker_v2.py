@@ -95,10 +95,11 @@ def audio_filter(kind):
  if kind=='cafe':return 'anoisesrc=color=brown:amplitude=0.045:sample_rate=44100,lowpass=f=2400,highpass=f=100,volume=0.68'
  return 'anoisesrc=color=brown:amplitude=0.038:sample_rate=44100,lowpass=f=900,volume=0.68'
 
-def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=None,width=1280,height=720):
+def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=None,width=1280,height=720,song_path=None):
  duration=max(15.0,min(float(duration_hours or 1.0)*3600,6*3600)); audio_duration=duration+2
  size=f'{width}:{height}'
- inputs=['-loop','1','-i',str(image),'-f','lavfi','-t',str(audio_duration),'-i',audio_filter(sound_kind)]
+ audio_in=['-stream_loop','-1','-i',str(song_path)] if song_path else ['-f','lavfi','-t',str(audio_duration),'-i',audio_filter(sound_kind)]
+ inputs=['-loop','1','-i',str(image),*audio_in]
  if scene_overlay: inputs += ['-stream_loop','-1','-i',str(scene_overlay)]
  atail='[1:a]atrim=0:%s,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=1,afade=t=out:st=%s:d=1,loudnorm=I=-15:LRA=7:TP=-1.5[a]'%(audio_duration,duration-1)
  if scene_overlay:
@@ -121,6 +122,23 @@ def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=
  if rc!=0: raise RuntimeError(f'ffmpeg failed with exit code {rc}: {stderr[-6000:]}')
  if not output.exists() or output.stat().st_size < 1024: raise RuntimeError('FFmpeg reported success but produced an empty or tiny MP4.')
  if job_id: update_job(job_id,progress=75)
+
+MAX_AUDIO_MB=int(os.getenv('MAX_AUDIO_MB','80'))
+
+def download_audio(url,destination):
+ p=urlparse(str(url).strip())
+ if p.scheme not in {'http','https'} or not p.netloc: raise ValueError('Song URL must be a complete public http(s) URL.')
+ total=0
+ with requests.get(str(url).strip(),stream=True,timeout=(15,120),headers={'User-Agent':'Socialized-Ambient-Worker/4.0'}) as r:
+  r.raise_for_status()
+  with destination.open('wb') as fh:
+   for chunk in r.iter_content(262144):
+    if chunk:
+     total+=len(chunk)
+     if total>MAX_AUDIO_MB*1024*1024: raise ValueError(f'Song exceeds {MAX_AUDIO_MB} MB.')
+     fh.write(chunk)
+ if total==0: raise ValueError('Song download was empty.')
+ return destination
 
 def validate_mp4(path,duration_hours,width=1280,height=720):
  if not path.exists(): raise RuntimeError('Rendered MP4 does not exist.')
@@ -215,7 +233,10 @@ def process(job):
   update_job(job_id,progress=10); download_image(image_url,image); update_job(job_id,progress=25); sound_kind,sound_source=choose_sound(image,title); update_job(job_id,progress=30); generate_thumbnail(image,thumb,title,label); update_job(job_id,progress=35)
   if sound_kind in {'rain','snow','fireplace','candle','forest','cafe'}:
    scene=root/'scene_overlay.mov'; make_scene_overlay(scene,sound_kind,width=W//2,height=H//2); update_job(job_id,progress=42)
-  run_ffmpeg(image,output,duration_hours,sound_kind,scene,job_id,W,H); cap_spec=payload.get('captions')
+  song_path=None
+  if payload.get('audio_url'):
+   song_path=download_audio(str(payload['audio_url']),root/'song.audio'); update_job(job_id,progress=40)
+  run_ffmpeg(image,output,duration_hours,sound_kind,scene,job_id,W,H,song_path); cap_spec=payload.get('captions')
   if cap_spec:
    burned=root/'ambient_captioned.mp4'; add_captions(output,burned,captions_from_payload(cap_spec,max(15.0,float(duration_hours or 1.0)*3600))); burned.replace(output); print('Captions burned in.')
   validate_mp4(output,duration_hours,W,H); update_job(job_id,progress=76)
