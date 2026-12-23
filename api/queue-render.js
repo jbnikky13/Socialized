@@ -10,9 +10,11 @@ module.exports=async(req,res)=>{
  try{
   const body=parseJsonBody(req),payload=body.payload||{},imageUrl=typeof payload.image_url==='string'?payload.image_url.trim():'';
   if(!validateHttpUrl(imageUrl))return res.status(400).json({error:'payload.image_url must be a complete http(s) URL.'});
+  const audioUrl=typeof payload.audio_url==='string'?payload.audio_url.trim():'';
+  if(audioUrl&&!validateHttpUrl(audioUrl))return res.status(400).json({error:'payload.audio_url must be a complete http(s) URL.'});
   const requestedDuration=Number(payload.duration_hours);
   const durationHours=Number.isFinite(requestedDuration)&&requestedDuration>0?requestedDuration:1;
-  const cleanPayload={...payload,image_url:imageUrl,title:String(payload.title||'Ambient World').trim().slice(0,200)||'Ambient World',duration_hours:Math.min(Math.max(durationHours,1/3600),6),layers:Array.isArray(payload.layers)?payload.layers.map(String).slice(0,20):[],thumbnail_text:String(payload.thumbnail_text||'').slice(0,200)};
+  const cleanPayload={...payload,image_url:imageUrl,title:String(payload.title||'Ambient World').trim().slice(0,200)||'Ambient World',duration_hours:Math.min(Math.max(durationHours,1/3600),6),layers:Array.isArray(payload.layers)?payload.layers.map(String).slice(0,20):[],thumbnail_text:String(payload.thumbnail_text||'').slice(0,200),audio_url:audioUrl||null,audio_title:String(payload.audio_title||'').slice(0,200)};
   const {data,error}=await sb.from('render_jobs').insert({campaign_id:body.campaign_id||null,job_type:'ambient_render',priority:Number(body.priority)||100,payload:cleanPayload,status:'queued',progress:0}).select().single();
   if(error)throw error;
   try{const worker=await dispatchRenderRequested(data.id);return res.status(202).json({job:data,worker})}
