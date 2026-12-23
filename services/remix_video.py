@@ -24,7 +24,7 @@ import numpy as np
 
 FPS = 30
 ENCODE_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-profile:v", "high"]
-STYLES = {"cartoon"}
+STYLES = {"cartoon", "stick"}
 
 
 def cartoonize(frame_rgb: np.ndarray) -> np.ndarray:
@@ -50,11 +50,18 @@ def _seconds(value) -> float:
     return max(0.0, float(value))
 
 
-def cartoon_clip(source: Path, out: Path, start: float, end: float, width: int, height: int) -> float:
-    """Decode [start, end] from source, cartoonise each frame, encode to out (no audio)."""
+def cartoon_clip(source: Path, out: Path, start: float, end: float, width: int, height: int, style: str = "cartoon") -> float:
+    """Decode [start, end] from source, restyle each frame, encode to out (no audio)."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg is required to render remix clips.")
+    if style == "stick":
+        from services.stick_figure import StickFigureRenderer
+        renderer = StickFigureRenderer(width, height)
+        transform = renderer.draw
+    else:
+        renderer = None
+        transform = cartoonize
     duration = end - start
     if duration <= 0:
         raise ValueError("Clip end must be after its start.")
@@ -78,9 +85,11 @@ def cartoon_clip(source: Path, out: Path, start: float, end: float, width: int, 
             if len(raw) < frame_bytes:
                 break
             frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3))
-            encode.stdin.write(cartoonize(frame).tobytes())
+            encode.stdin.write(transform(frame).tobytes())
             frames += 1
     finally:
+        if renderer is not None:
+            renderer.close()
         encode.stdin.close()
         dec_err = decode.stderr.read().decode(errors="replace")
         decode.wait()
@@ -114,7 +123,7 @@ def render_remix(clips: list[dict], audio: dict, out: Path, width: int, height: 
             part = tdp / f"clip_{i:03d}.mp4"
             start = _seconds(clip["start"])
             end = _seconds(clip["end"])
-            total += cartoon_clip(Path(clip["source"]), part, start, end, width, height)
+            total += cartoon_clip(Path(clip["source"]), part, start, end, width, height, style)
             parts.append(part)
 
         listing = tdp / "list.txt"
