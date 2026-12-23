@@ -275,8 +275,33 @@ def process_story(job):
   video_url=upload(output,video_path,'video/mp4',job_id,78,94); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,94,99)
   update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':story_seconds(scenes),'scene_count':len(scenes),'orientation':'portrait' if H>W else 'landscape','kind':'illustrated_story'})
 
+def process_dance(job):
+ import cv2
+ from services.character_dance import cutout, audio_energy, render_dance, add_song, song_seconds
+ job_id=job['id']; payload=job.get('payload') or {}; dance=payload.get('dance') or {}; title=str(payload.get('title') or 'Character Dance'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED DANCE')
+ if not dance.get('character_url') or not dance.get('audio_url'): raise ValueError('Dance job needs a character image and a song.')
+ W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
+ with tempfile.TemporaryDirectory(prefix='socialized-') as td:
+  root=Path(td); char_file=root/'character.img'; output=root/'dance_silent.mp4'; final=root/'dance.mp4'; thumb=root/'thumbnail.jpg'; frame=root/'frame.jpg'
+  update_job(job_id,progress=10); download_image(str(dance['character_url']),char_file)
+  img=cv2.imread(str(char_file), cv2.IMREAD_COLOR)
+  if img is None: raise ValueError('Could not read the character image.')
+  character=cutout(img); update_job(job_id,progress=20)
+  song=download_audio(str(dance['audio_url']),root/'song.audio'); update_job(job_id,progress=30)
+  seconds=min(300.0,song_seconds(song))
+  energy=audio_energy(song,seconds); update_job(job_id,progress=40)
+  render_dance(character,energy,output,W,H); update_job(job_id,progress=70)
+  add_song(output,song,final); update_job(job_id,progress=78)
+  validate_mp4(final,seconds/3600,W,H,min_seconds=0.5)
+  subprocess.run(['ffmpeg','-v','error','-y','-ss','0.2','-i',str(final),'-frames:v','1',str(frame)],check=True)
+  generate_thumbnail(frame,thumb,title,label); update_job(job_id,progress=84)
+  video_path=f'jobs/{job_id}/dance.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'
+  video_url=upload(final,video_path,'video/mp4',job_id,84,95); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,95,99)
+  update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':seconds,'kind':'character_dance'})
+
 def process(job):
  if (job.get('payload') or {}).get('remix'): return process_remix(job)
+ if (job.get('payload') or {}).get('dance'): return process_dance(job)
  if (job.get('payload') or {}).get('story'): return process_story(job)
  job_id=job['id']; payload=job.get('payload') or {}; image_url=str(payload.get('image_url') or ''); duration_hours=float(payload.get('duration_hours',1.0)); title=str(payload.get('title') or 'Ambient World'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED AMBIENT WORLDS')
  W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
