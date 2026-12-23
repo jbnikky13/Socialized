@@ -8,6 +8,7 @@ from services.thumbnail import generate_thumbnail
 from services.scene_motion import make_scene_overlay
 from services.captions import add_captions, captions_from_payload
 from services.story_video import render_story, story_seconds
+from services.remix_video import render_remix, remix_seconds
 
 SUPABASE_URL=os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY=os.environ['SUPABASE_SERVICE_ROLE_KEY']
@@ -124,6 +125,22 @@ def run_ffmpeg(image,output,duration_hours,sound_kind,scene_overlay=None,job_id=
  if job_id: update_job(job_id,progress=75)
 
 MAX_AUDIO_MB=int(os.getenv('MAX_AUDIO_MB','80'))
+MAX_VIDEO_MB=int(os.getenv('MAX_SOURCE_VIDEO_MB','500'))
+
+def download_video(url,destination):
+ p=urlparse(str(url).strip())
+ if p.scheme not in {'http','https'} or not p.netloc: raise ValueError('Video URL must be a complete public http(s) URL.')
+ total=0
+ with requests.get(str(url).strip(),stream=True,timeout=(15,300),headers={'User-Agent':'Socialized-Ambient-Worker/4.0'}) as r:
+  r.raise_for_status()
+  with destination.open('wb') as fh:
+   for chunk in r.iter_content(262144):
+    if chunk:
+     total+=len(chunk)
+     if total>MAX_VIDEO_MB*1024*1024: raise ValueError(f'Source video exceeds {MAX_VIDEO_MB} MB.')
+     fh.write(chunk)
+ if total==0: raise ValueError('Source video download was empty.')
+ return destination
 
 def download_audio(url,destination):
  p=urlparse(str(url).strip())
@@ -140,7 +157,7 @@ def download_audio(url,destination):
  if total==0: raise ValueError('Song download was empty.')
  return destination
 
-def validate_mp4(path,duration_hours,width=1280,height=720):
+def validate_mp4(path,duration_hours,width=1280,height=720,min_seconds=15.0):
  if not path.exists(): raise RuntimeError('Rendered MP4 does not exist.')
  size=path.stat().st_size
  if size < 10240: raise RuntimeError(f'Rendered MP4 is suspiciously small ({size} bytes).')
@@ -155,7 +172,7 @@ def validate_mp4(path,duration_hours,width=1280,height=720):
  if video.get('codec_name')!='h264': raise RuntimeError(f'Rendered MP4 video codec is {video.get("codec_name")}, expected h264.')
  if int(video.get('width') or 0)!=width or int(video.get('height') or 0)!=height: raise RuntimeError(f'Rendered MP4 has unexpected video dimensions: {video.get("width")}x{video.get("height")}.')
  if audio and audio.get('codec_name')!='aac': raise RuntimeError(f'Rendered MP4 audio codec is {audio.get("codec_name")}, expected aac.')
- duration=float(fmt.get('duration') or 0); expected=max(15.0,float(duration_hours or 1.0)*3600)
+ duration=float(fmt.get('duration') or 0); expected=max(min_seconds,float(duration_hours or 1.0)*3600)
  if duration < min(expected*0.98,expected-1): raise RuntimeError(f'Rendered MP4 duration is too short: {duration:.2f}s vs expected about {expected:.2f}s.')
  decode=['ffmpeg','-v','error','-i',str(path),'-map','0:v:0','-map','0:a:0?','-f','null','-']
  d=subprocess.run(decode,capture_output=True,text=True,timeout=max(180,int(duration/2)))
@@ -203,6 +220,40 @@ def claim_job(job_id=None):
  if not rows:return None
  job=rows[0]; update_job(job['id'],status='processing',progress=5); return job
 
+def process_remix(job):
+ job_id=job['id']; payload=job.get('payload') or {}; remix=payload.get('remix') or {}; title=str(payload.get('title') or 'Remix'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED REMIX')
+ clips_in=remix.get('clips') or []
+ if not clips_in: raise ValueError('Remix job has no clips.')
+ if len(clips_in)>30: raise ValueError('Remixes are limited to 30 clips.')
+ W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
+ with tempfile.TemporaryDirectory(prefix='socialized-') as td:
+  root=Path(td); sources={}; clips=[]
+  update_job(job_id,progress=8)
+  for c in clips_in:
+   url=str(c.get('source_url') or '').strip()
+   if url not in sources: sources[url]=download_video(url,root/f'source_{len(sources):02d}.mp4'); update_job(job_id,progress=min(35,8+5*len(sources)))
+   clips.append({'source':str(sources[url]),'start':float(c['start']),'end':float(c['end'])})
+  audio_spec=remix.get('audio') or {'type':'none'}; kind=str(audio_spec.get('type') or 'none')
+  if kind=='song':
+   audio={'type':'song','path':str(download_audio(str(audio_spec['url']),root/'song.audio'))}
+  elif kind=='video':
+   url=str(audio_spec['url']).strip()
+   path=sources[url] if url in sources else download_video(url,root/'audio_source.mp4')
+   audio={'type':'video','path':str(path),'start':float(audio_spec.get('start',0) or 0)}
+  else:
+   audio={'type':'none'}
+  update_job(job_id,progress=40)
+  output=root/'remix.mp4'; thumb=root/'thumbnail.jpg'; frame=root/'frame.jpg'
+  render_remix(clips,audio,output,W,H,style=str(remix.get('style') or 'cartoon'))
+  update_job(job_id,progress=80)
+  total=remix_seconds(clips)
+  validate_mp4(output,total/3600,W,H,min_seconds=0.5)
+  subprocess.run(['ffmpeg','-v','error','-y','-ss','0.5','-i',str(output),'-frames:v','1',str(frame)],check=True)
+  generate_thumbnail(frame,thumb,title,label); update_job(job_id,progress=86)
+  video_path=f'jobs/{job_id}/remix.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'
+  video_url=upload(output,video_path,'video/mp4',job_id,86,95); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,95,99)
+  update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':total,'clip_count':len(clips),'soundscape':kind,'style':str(remix.get('style') or 'cartoon'),'kind':'remix'})
+
 def process_story(job):
  job_id=job['id']; payload=job.get('payload') or {}; story=payload.get('story') or {}; title=str(payload.get('title') or 'Illustrated Story'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED STORIES')
  scenes_in=story.get('scenes') or []
@@ -225,6 +276,7 @@ def process_story(job):
   update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':story_seconds(scenes),'scene_count':len(scenes),'orientation':'portrait' if H>W else 'landscape','kind':'illustrated_story'})
 
 def process(job):
+ if (job.get('payload') or {}).get('remix'): return process_remix(job)
  if (job.get('payload') or {}).get('story'): return process_story(job)
  job_id=job['id']; payload=job.get('payload') or {}; image_url=str(payload.get('image_url') or ''); duration_hours=float(payload.get('duration_hours',1.0)); title=str(payload.get('title') or 'Ambient World'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED AMBIENT WORLDS')
  W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
