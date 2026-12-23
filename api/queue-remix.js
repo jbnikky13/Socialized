@@ -47,7 +47,7 @@ module.exports = async (req, res) => {
     const payload = {
       title: String(body.title || 'Remix').trim().slice(0, 200) || 'Remix',
       orientation: body.orientation === 'portrait' ? 'portrait' : 'landscape',
-      remix: { style: 'cartoon', clips: cleanClips, audio },
+      remix: { style: ['cartoon', 'stick'].includes(remix.style) ? remix.style : 'cartoon', clips: cleanClips, audio },
     };
     const { data, error } = await sb.from('render_jobs').insert({
       job_type: 'remix_render', priority: 100, payload, status: 'queued', progress: 0,

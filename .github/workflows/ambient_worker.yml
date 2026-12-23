@@ -16,6 +16,7 @@ on:
       - 'services/captions.py'
       - 'services/story_video.py'
       - 'services/remix_video.py'
+      - 'services/stick_figure.py'
       - '.github/workflows/ambient_worker.yml'
       - 'api/queue-render.js'
       - 'api/upload-image.js'
@@ -46,7 +47,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install worker dependencies
-        run: python -m pip install --upgrade pip requests Pillow numpy opencv-python-headless
+        run: python -m pip install --upgrade pip requests Pillow numpy opencv-python-headless mediapipe==0.10.18
       - name: Install FFmpeg
         shell: bash
         run: |
