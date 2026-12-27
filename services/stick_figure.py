@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+from pathlib import Path
 
 # MediaPipe pose landmark indices
 NOSE = 0
@@ -88,3 +89,31 @@ class StickFigureRenderer:
                 cv2.line(canvas, tuple(int(v) for v in mid), tuple(int(v) for v in neck_top), ink, self.thickness * 2, cv2.LINE_AA)
             cv2.circle(canvas, (int(head[0]), int(head[1])), radius, ink, self.thickness, cv2.LINE_AA)
         return canvas
+
+
+def footage_has_person(clips: list[dict], samples_per_clip: int = 3) -> bool:
+    """True if MediaPipe finds a person in any sampled frame of the clips (source, start, end)."""
+    import subprocess
+    import tempfile
+    import mediapipe as mp
+    pose = mp.solutions.pose.Pose(static_image_mode=True, min_detection_confidence=0.5)
+    try:
+        with tempfile.TemporaryDirectory(prefix="person-") as td:
+            for i, clip in enumerate(clips):
+                start, end = float(clip["start"]), float(clip["end"])
+                span = max(0.1, end - start)
+                for k in range(samples_per_clip):
+                    t = start + span * (k + 1) / (samples_per_clip + 1)
+                    frame = Path(td) / f"clip{i}_{k}.jpg"
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(clip["source"]),
+                                    "-frames:v", "1", str(frame)], check=False)
+                    img = cv2.imread(str(frame)) if frame.exists() else None
+                    if img is None:
+                        continue
+                    result = pose.process(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+                    if result.pose_landmarks:
+                        return True
+        return False
+    finally:
+        pose.close()
+

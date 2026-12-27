@@ -10,6 +10,8 @@ from services.captions import add_captions, captions_from_payload
 from services.story_video import render_story, story_seconds
 from services.remix_video import render_remix, remix_seconds
 from services.character_dance import render_character_remix
+from services.stick_figure import footage_has_person
+DEFAULT_CHARACTER=Path(__file__).resolve().parent.parent/'assets'/'default_character.jpg'
 
 SUPABASE_URL=os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY=os.environ['SUPABASE_SERVICE_ROLE_KEY']
@@ -246,9 +248,13 @@ def process_remix(job):
   update_job(job_id,progress=40)
   output=root/'remix.mp4'; thumb=root/'thumbnail.jpg'; frame=root/'frame.jpg'
   style=str(remix.get('style') or 'cartoon'); character_url=str(remix.get('character_url') or '').strip(); total_seconds=remix_seconds(clips)
-  if style=='cartoon' and character_url:
-   if total_seconds>300: raise ValueError('Character remixes are limited to 5 minutes.')
-   character=root/'remix_character.img'; download_image(character_url,character)
+  use_character=style=='cartoon' or (style=='stick' and not footage_has_person(clips))
+  if use_character:
+   if total_seconds>300: raise ValueError('Remixes with our character are limited to 5 minutes.')
+   character=root/'remix_character.img'
+   if character_url: download_image(character_url,character)
+   else:
+    import shutil; shutil.copy(DEFAULT_CHARACTER,character)
    soundtrack=None
    if audio['type']=='song': soundtrack=audio['path']
    elif audio['type']=='video':
