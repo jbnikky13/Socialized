@@ -20,6 +20,13 @@ import numpy as np
 from services.character_dance import FPS, add_song, audio_energy
 
 GENRES = ("auto", "hiphop", "afrobeats", "rnb", "rock", "gospel", "chill")
+LOOKS = ("flat", "stick")
+NAMES = ("Lead", "Friend", "Crew")
+FLAT_OUTFITS = [  # BGR: purple, pink, teal bodies like the reference video
+    {"body": (240, 110, 150), "cap": (170, 60, 120)},
+    {"body": (165, 80, 235), "cap": (150, 40, 90)},
+    {"body": (170, 190, 60), "cap": (60, 120, 40)},
+]
 INK = (40, 40, 40)
 SKIN = (150, 185, 225)  # BGR
 COLLAR = (240, 240, 240)
@@ -280,13 +287,86 @@ def make_background(genre: str, width: int, height: int) -> np.ndarray:
     return img
 
 
+def _draw_flat_figure(frame: np.ndarray, p: dict, unit: float, base_x: float, base_y: float, outfit: dict) -> None:
+    """A flat cartoon figure: round head with a smile, boxy body, tinted limbs, and a cap."""
+    j = _joints(p, base_x, base_y, unit)
+    pt = lambda k: tuple(int(round(c)) for c in j[k])
+    body = outfit["body"]
+    limb = tuple(int(c * 0.55 + 255 * 0.45) for c in body)
+    leg = tuple(int(c * 0.75) for c in body)
+    limb_th = max(4, int(unit * 0.06))
+    for a, b in [("hipR", "knR"), ("knR", "anR"), ("hipL", "knL"), ("knL", "anL")]:
+        cv2.line(frame, pt(a), pt(b), leg, max(4, int(unit * 0.07)), cv2.LINE_AA)
+    for k in ("anR", "anL"):
+        cv2.circle(frame, pt(k), max(3, int(unit * 0.045)), (35, 35, 40), -1, cv2.LINE_AA)
+    torso = np.array([pt("sL"), pt("sR"), pt("hipR"), pt("hipL")], np.int32)
+    cv2.fillPoly(frame, [torso], body, cv2.LINE_AA)
+    for a, b in [("sR", "elR"), ("elR", "wrR"), ("sL", "elL"), ("elL", "wrL")]:
+        cv2.line(frame, pt(a), pt(b), limb, limb_th, cv2.LINE_AA)
+    for k in ("wrR", "wrL"):
+        cv2.circle(frame, pt(k), max(3, int(unit * 0.045)), limb, -1, cv2.LINE_AA)
+    hc = pt("head")
+    r = int(HEAD_R * unit * 1.5)
+    cv2.circle(frame, hc, r, body, -1, cv2.LINE_AA)
+    cap_y = hc[1] - r // 3
+    cv2.ellipse(frame, (hc[0], cap_y), (r + 1, r + 1), 0, 180, 360, outfit["cap"], -1, cv2.LINE_AA)
+    cv2.line(frame, (hc[0] - r, cap_y), (hc[0] + r + r // 2, cap_y + max(1, r // 8)), outfit["cap"], max(2, r // 4), cv2.LINE_AA)
+    eye = max(2, r // 9)
+    for ex in (-r * 0.35, r * 0.35):
+        cv2.circle(frame, (int(hc[0] + ex), int(hc[1] + r * 0.05)), eye, (35, 35, 40), -1, cv2.LINE_AA)
+    cv2.ellipse(frame, (hc[0], int(hc[1] + r * 0.3)), (int(r * 0.45), int(r * 0.3)), 0, 20, 160,
+                (250, 250, 250), max(2, r // 12), cv2.LINE_AA)
+
+
+def _add_stage(bg: np.ndarray) -> np.ndarray:
+    h, w = bg.shape[:2]
+    top = int(h * 0.78)
+    overlay = bg.copy()
+    cv2.rectangle(overlay, (0, top), (w, h), (45, 35, 50), -1)
+    out = cv2.addWeighted(overlay, 0.9, bg, 0.1, 0)
+    cv2.line(out, (0, top), (w, top), (120, 100, 140), 2, cv2.LINE_AA)
+    return out
+
+
+def _title_card(frame: np.ndarray, title: str, lyric: str) -> None:
+    h, w = frame.shape[:2]
+    x0, y0 = int(w * 0.04), int(h * 0.05)
+    x1, y1 = int(w * 0.62), y0 + int(h * 0.2)
+    roi = frame[y0:y1, x0:x1]
+    frame[y0:y1, x0:x1] = cv2.addWeighted(roi, 0.35, np.full_like(roi, (30, 22, 28)), 0.65, 0)
+    scale = h / 720
+    cv2.putText(frame, _ascii(title).upper()[:40] or "LYRIC ACTING", (x0 + int(w * 0.02), y0 + int(h * 0.07)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6 * scale, (255, 255, 255), 2, cv2.LINE_AA)
+    if lyric:
+        cv2.putText(frame, lyric[:60], (x0 + int(w * 0.02), y0 + int(h * 0.15)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55 * scale, (215, 205, 235), 1, cv2.LINE_AA)
+
+
+def _labels(frame: np.ndarray, xs: list[float], base_y: float, unit: float) -> None:
+    h = frame.shape[0]
+    scale = h / 720
+    for k, x in enumerate(xs):
+        name = NAMES[k % len(NAMES)]
+        (tw, _), _ = cv2.getTextSize(name, cv2.FONT_HERSHEY_SIMPLEX, 0.55 * scale, 1)
+        y = int(base_y + LEG_L * unit + h * 0.075)
+        cv2.putText(frame, name, (int(x - tw / 2), y), cv2.FONT_HERSHEY_SIMPLEX, 0.55 * scale, (235, 235, 240), 1, cv2.LINE_AA)
+
+
+def _progress(frame: np.ndarray, frac: float) -> None:
+    h, w = frame.shape[:2]
+    y = h - 6
+    cv2.line(frame, (0, y), (w, y), (70, 60, 80), 4)
+    cv2.line(frame, (0, y), (int(w * min(1.0, max(0.0, frac))), y), (255, 255, 255), 4)
+
+
 def _smooth(current: dict, target: dict, dt: float) -> dict:
     k = 1 - math.exp(-dt * 9.0)
     return {key: current[key] + (target[key] - current[key]) * k for key in target}
 
 
 def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: float,
-                       segments: list[dict] | None = None, genre: str = "auto", figures: int = 1) -> Path:
+                       segments: list[dict] | None = None, genre: str = "auto", figures: int = 1,
+                       look: str = "flat", title: str = "") -> Path:
     """Render stick figures acting the lyrics over the song, on a genre background, and mux the song in."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -305,7 +385,10 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
     unit = height * {1: 0.72, 2: 0.6, 3: 0.52}[figures]
     base_y = height * 0.92 - (LEG_U + LEG_L) * unit
     xs = [width * (i + 1) / (figures + 1) for i in range(figures)]
+    look = look if look in LOOKS else "flat"
     background = make_background(genre, width, height)
+    if look == "flat":
+        background = _add_stage(background)
     out = Path(out)
     silent = out.with_name(f"{out.stem}_silent.mp4")
     cmd = [ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
@@ -331,8 +414,17 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
                 else:
                     target = _pose("sway", t, 1.0, e, k)
                 currents[k] = _smooth(currents[k], target, 1.0 / FPS)
-                _draw_figure(frame, currents[k], unit, xs[k], base_y, OUTFITS[k % len(OUTFITS)])
-            _caption(frame, next((txt for st, en, txt in texts if st <= t < en), ""))
+                if look == "flat":
+                    _draw_flat_figure(frame, currents[k], unit, xs[k], base_y, FLAT_OUTFITS[k % len(FLAT_OUTFITS)])
+                else:
+                    _draw_figure(frame, currents[k], unit, xs[k], base_y, OUTFITS[k % len(OUTFITS)])
+            lyric = next((txt for st, en, txt in texts if st <= t < en), "")
+            if look == "flat":
+                _labels(frame, xs, base_y, unit)
+                _title_card(frame, title, lyric)
+                _progress(frame, t / seconds)
+            else:
+                _caption(frame, lyric)
             proc.stdin.write(frame.tobytes())
     finally:
         proc.stdin.close()

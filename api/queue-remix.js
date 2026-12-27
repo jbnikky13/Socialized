@@ -62,6 +62,7 @@ module.exports = async (req, res) => {
         mode: lyricsMode ? 'lyrics' : 'video', style, character_url: characterUrl || undefined, clips: cleanClips, audio,
         genre: lyricsMode && GENRES.includes(remix.genre) ? remix.genre : undefined,
         figures: lyricsMode ? Math.min(3, Math.max(1, Number(remix.figures) || 1)) : undefined,
+        look: lyricsMode && ['flat', 'stick'].includes(remix.look) ? remix.look : undefined,
       },
     };
     const { data, error } = await sb.from('render_jobs').insert({
