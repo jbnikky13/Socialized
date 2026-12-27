@@ -8,6 +8,7 @@ Transcription uses faster-whisper.
 """
 from __future__ import annotations
 
+import bisect
 import math
 import re
 import shutil
@@ -238,13 +239,80 @@ def _draw_figure(frame: np.ndarray, p: dict, unit: float, base_x: float, base_y:
              outfit["cap"], max(2, r // 4), cv2.LINE_AA)
 
 
+def caption_at(segments: list[dict], t: float) -> str:
+    """The lyric text on screen at time t.
+
+    Words appear as they are sung and the line clears shortly after its last word, so a long
+    transcription segment does not stay on screen for its whole length.
+    """
+    for seg in segments:
+        start, end = float(seg["start"]), float(seg["end"])
+        words = [w for w in (seg.get("words") or []) if _ascii(str(w.get("word", "")))]
+        if words:
+            if t < float(words[0]["start"]) - 0.3:
+                continue
+            spoken = [w for w in words if float(w["start"]) <= t]
+            if not spoken or t > float(spoken[-1]["end"]) + 1.5:
+                continue
+            text = " ".join(_ascii(str(w["word"])) for w in spoken[-10:])
+            return text.strip()
+        if start <= t <= min(end, start + 1.5 + 0.35 * len(seg.get("text", "").split())):
+            return _ascii(seg.get("text", ""))
+    return ""
+
+
+class _BgReader:
+    """Streams one real background (a video clip or a still picture with a slow pan) as frames."""
+
+    def __init__(self, ffmpeg: str, path: str, kind: str, width: int, height: int, seconds: float):
+        self.width, self.height = width, height
+        self.size = width * height * 3
+        seconds = max(1.0, float(seconds))
+        if kind == "image":
+            vf = (f"scale={int(width * 1.15)}:{int(height * 1.15)}:force_original_aspect_ratio=increase,"
+                  f"crop={width}:{height}:x='(in_w-{width})*t/{seconds:.3f}':y='(in_h-{height})/2',fps={FPS}")
+            cmd = [ffmpeg, "-v", "error", "-loop", "1", "-i", path, "-t", f"{seconds:.3f}"]
+        else:
+            vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={FPS}"
+            cmd = [ffmpeg, "-v", "error", "-stream_loop", "-1", "-i", path, "-t", f"{seconds:.3f}"]
+        cmd += ["-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.last: np.ndarray | None = None
+
+    def next(self, fallback: np.ndarray) -> np.ndarray:
+        chunks, got = [], 0
+        while got < self.size:
+            part = self.proc.stdout.read(self.size - got)
+            if not part:
+                break
+            chunks.append(part)
+            got += len(part)
+        if got == self.size:
+            self.last = np.frombuffer(b"".join(chunks), np.uint8).reshape(self.height, self.width, 3).copy()
+        if self.last is None:
+            return fallback.copy()
+        return self.last.copy()
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+        if self.proc.stdout:
+            self.proc.stdout.close()
+        self.proc.wait()
+
+
 def _caption(frame: np.ndarray, text: str) -> None:
     if not text:
         return
-    scale = max(0.5, frame.shape[0] / 800)
+    scale = max(0.6, frame.shape[0] / 600)
     (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
     x = max(10, (frame.shape[1] - tw) // 2)
     y = int(frame.shape[0] * 0.1)
+    # A translucent dark band behind the text keeps it readable on any picture.
+    pad = int(12 * scale)
+    band = frame.copy()
+    cv2.rectangle(band, (x - pad, y - int(40 * scale) - pad // 2), (x + tw + pad, y + pad), (15, 15, 15), -1)
+    cv2.addWeighted(band, 0.55, frame, 0.45, 0, dst=frame)
     cv2.putText(frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (20, 20, 20), 6, cv2.LINE_AA)
     cv2.putText(frame, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (250, 250, 250), 2, cv2.LINE_AA)
 
@@ -484,7 +552,7 @@ def _smooth(current: dict, target: dict, dt: float) -> dict:
 
 def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: float,
                        segments: list[dict] | None = None, genre: str = "auto", figures: int = 1,
-                       title: str = "") -> Path:
+                       title: str = "", backgrounds: list[dict] | None = None) -> Path:
     """Render stick figures acting the lyrics over the song, on a genre background, and mux the song in."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -498,7 +566,9 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
     timeline = build_timeline(segments, seconds)
     actions = [s for s in timeline if s["kind"] == "action"]
     moods = [s for s in timeline if s["kind"] == "mood"]
-    texts = [(s["start"], s["end"], _ascii(s["text"])) for s in segments]
+    segments = sorted(segments, key=lambda s: float(s["start"]))
+    seg_starts = [float(s["start"]) for s in segments]
+    backgrounds = [b for b in (backgrounds or []) if b.get("path")]
 
     unit = height * {0: 0.72, 1: 0.72, 2: 0.6, 3: 0.52}[figures]
     base_y = height * 0.92 - (LEG_U + LEG_L) * unit
@@ -521,37 +591,57 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
     try:
         currents = [dict(BASE) for _ in range(figures)]
         active, since, previous = genre, 0.0, None
-        for i in range(len(energy)):
-            t = i / FPS
-            e = float(energy[i])
-            lead = next((s for s in actions if s["start"] <= t < s["end"]), None)
-            mood = next((s for s in moods if s["start"] <= t < s["end"]), None)
-            key = scene_key_at(spans, t, genre)
-            if key != active:
-                previous, active, since = active, key, t
-            frame = animated_frame(scene_for(key), t, width, height)
-            if previous is not None and t - since < SCENE_FADE:
-                # Crossfade from the previous scene when the story changes.
-                k = (t - since) / SCENE_FADE
-                frame = cv2.addWeighted(animated_frame(scene_for(previous), t, width, height), 1 - k, frame, k, 0)
-            for k in range(figures):
-                if k == 0 and lead is not None:
-                    target = _pose(lead["name"], t - lead["start"], lead["end"] - lead["start"], e, lead["seed"])
-                elif mood is not None:
-                    # Other figures react with a gesture while the lead acts, and follow the line's mood otherwise.
-                    name = "gesture" if (lead is not None and k > 0) else mood["name"]
-                    target = _pose(name, t - mood["start"], mood["end"] - mood["start"], e, mood["seed"] + 3 * k)
+        bg_index, reader = -1, None
+        try:
+            for i in range(len(energy)):
+                t = i / FPS
+                e = float(energy[i])
+                lead = next((s for s in actions if s["start"] <= t < s["end"]), None)
+                mood = next((s for s in moods if s["start"] <= t < s["end"]), None)
+                if backgrounds:
+                    # Each lyric line shows the next uploaded picture or clip, as real motion.
+                    idx = bisect.bisect_right(seg_starts, t) - 1
+                    if idx >= 0 and idx != bg_index:
+                        if reader is not None:
+                            reader.close()
+                        bg = backgrounds[idx % len(backgrounds)]
+                        nxt = seg_starts[idx + 1] if idx + 1 < len(seg_starts) else seconds
+                        reader = _BgReader(ffmpeg, str(bg["path"]), str(bg.get("kind") or "video"),
+                                           width, height, min(20.0, max(2.0, nxt - seg_starts[idx])))
+                        bg_index = idx
+                    fallback = animated_frame(scene_for(genre), t, width, height)
+                    frame = reader.next(fallback) if reader is not None and idx >= 0 else fallback
                 else:
-                    target = _pose("sway", t, 1.0, e, k)
-                currents[k] = _smooth(currents[k], target, 1.0 / FPS)
-                _draw_figure(frame, currents[k], unit, xs[k], base_y, OUTFITS[k % len(OUTFITS)])
-            _caption(frame, next((txt for st, en, txt in texts if st <= t < en), ""))
-            proc.stdin.write(frame.tobytes())
+                    key = scene_key_at(spans, t, genre)
+                    if key != active:
+                        previous, active, since = active, key, t
+                    frame = animated_frame(scene_for(key), t, width, height)
+                    if previous is not None and t - since < SCENE_FADE:
+                        # Crossfade from the previous scene when the story changes.
+                        k = (t - since) / SCENE_FADE
+                        frame = cv2.addWeighted(animated_frame(scene_for(previous), t, width, height), 1 - k, frame, k, 0)
+                for k in range(figures):
+                    if k == 0 and lead is not None:
+                        target = _pose(lead["name"], t - lead["start"], lead["end"] - lead["start"], e, lead["seed"])
+                    elif mood is not None:
+                        # Other figures react with a gesture while the lead acts, and follow the line's mood otherwise.
+                        name = "gesture" if (lead is not None and k > 0) else mood["name"]
+                        target = _pose(name, t - mood["start"], mood["end"] - mood["start"], e, mood["seed"] + 3 * k)
+                    else:
+                        target = _pose("sway", t, 1.0, e, k)
+                    currents[k] = _smooth(currents[k], target, 1.0 / FPS)
+                    _draw_figure(frame, currents[k], unit, xs[k], base_y, OUTFITS[k % len(OUTFITS)])
+                _caption(frame, caption_at(segments, t))
+                proc.stdin.write(frame.tobytes())
+        finally:
+            if reader is not None:
+                reader.close()
+            proc.stdin.close()
+            rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError("Lyric acting render failed.")
+        add_song(silent, song, out)
+        silent.unlink(missing_ok=True)
+        return out
     finally:
-        proc.stdin.close()
-        rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError("Lyric acting render failed.")
-    add_song(silent, song, out)
-    silent.unlink(missing_ok=True)
-    return out
+        pass

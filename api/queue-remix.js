@@ -55,6 +55,15 @@ module.exports = async (req, res) => {
     }
     if (style === 'cartoon' && total > 300) return res.status(400).json({ error: 'Cartoon remixes can be at most 5 minutes long in total.' });
 
+    let backgrounds;
+    if (lyricsMode && Array.isArray(remix.backgrounds) && remix.backgrounds.length) {
+      if (remix.backgrounds.length > 10) return res.status(400).json({ error: 'Use at most 10 background pictures or videos.' });
+      backgrounds = remix.backgrounds.map((b, i) => {
+        if (!validHttpUrl(b && b.url)) throw new Error(`Background ${i + 1} needs a complete http(s) URL.`);
+        return { url: b.url.trim(), kind: b.kind === 'image' ? 'image' : 'video' };
+      });
+    }
+
     const payload = {
       title: String(body.title || 'Remix').trim().slice(0, 200) || 'Remix',
       orientation: body.orientation === 'portrait' ? 'portrait' : 'landscape',
@@ -62,6 +71,7 @@ module.exports = async (req, res) => {
         mode: lyricsMode ? 'lyrics' : 'video', style, character_url: characterUrl || undefined, clips: cleanClips, audio,
         genre: lyricsMode && GENRES.includes(remix.genre) ? remix.genre : undefined,
         figures: lyricsMode ? (() => { const f = remix.figures == null ? 1 : Number(remix.figures); return Math.min(3, Math.max(0, Number.isFinite(f) ? f : 1)); })() : undefined,
+        backgrounds,
       },
     };
     const { data, error } = await sb.from('render_jobs').insert({
