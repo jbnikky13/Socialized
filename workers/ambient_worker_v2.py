@@ -234,7 +234,14 @@ def process_lyrics(job):
   root=Path(td); output=root/'lyrics.mp4'; frame=root/'frame.jpg'; thumb=root/'thumbnail.jpg'
   update_job(job_id,progress=10); song=download_audio(str(audio_spec['url']),root/'song.audio'); update_job(job_id,progress=25)
   seconds=min(300.0,_song_seconds(song,cap=300.0))
-  render_song_acting(song,output,W,H,seconds,genre=str(remix.get('genre') or 'auto'),figures=int(remix['figures']) if remix.get('figures') is not None else 1,title=title); update_job(job_id,progress=85)
+  backgrounds=[]
+  for i,b in enumerate(remix.get('backgrounds') or []):
+   kind='image' if str(b.get('kind'))=='image' else 'video'
+   dest=root/f'background_{i}.{"img" if kind=="image" else "mp4"}'
+   (download_image if kind=='image' else download_video)(str(b.get('url')),dest)
+   backgrounds.append({'path':str(dest),'kind':kind})
+  update_job(job_id,progress=20)
+  render_song_acting(song,output,W,H,seconds,genre=str(remix.get('genre') or 'auto'),figures=int(remix['figures']) if remix.get('figures') is not None else 1,title=title,backgrounds=backgrounds); update_job(job_id,progress=85)
   validate_mp4(output,seconds/3600,W,H,min_seconds=0.5)
   subprocess.run(['ffmpeg','-v','error','-y','-ss','1','-i',str(output),'-frames:v','1',str(frame)],check=True)
   generate_thumbnail(frame,thumb,title,label); update_job(job_id,progress=90)
