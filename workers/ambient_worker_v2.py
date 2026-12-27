@@ -9,6 +9,7 @@ from services.scene_motion import make_scene_overlay
 from services.captions import add_captions, captions_from_payload
 from services.story_video import render_story, story_seconds
 from services.remix_video import render_remix, remix_seconds
+from services.character_dance import render_character_remix
 
 SUPABASE_URL=os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_SERVICE_ROLE_KEY=os.environ['SUPABASE_SERVICE_ROLE_KEY']
@@ -244,7 +245,18 @@ def process_remix(job):
    audio={'type':'none'}
   update_job(job_id,progress=40)
   output=root/'remix.mp4'; thumb=root/'thumbnail.jpg'; frame=root/'frame.jpg'
-  render_remix(clips,audio,output,W,H,style=str(remix.get('style') or 'cartoon'))
+  style=str(remix.get('style') or 'cartoon'); character_url=str(remix.get('character_url') or '').strip(); total_seconds=remix_seconds(clips)
+  if style=='cartoon' and character_url:
+   if total_seconds>300: raise ValueError('Character remixes are limited to 5 minutes.')
+   character=root/'remix_character.img'; download_image(character_url,character)
+   soundtrack=None
+   if audio['type']=='song': soundtrack=audio['path']
+   elif audio['type']=='video':
+    soundtrack=str(root/'soundtrack.m4a')
+    subprocess.run(['ffmpeg','-v','error','-y','-ss',str(audio.get('start',0)),'-i',audio['path'],'-t',str(total_seconds),'-vn','-c:a','aac','-b:a','160k',soundtrack],check=True)
+   render_character_remix(character,soundtrack,total_seconds,output,W,H)
+  else:
+   render_remix(clips,audio,output,W,H,style=style)
   update_job(job_id,progress=80)
   total=remix_seconds(clips)
   validate_mp4(output,total/3600,W,H,min_seconds=0.5)

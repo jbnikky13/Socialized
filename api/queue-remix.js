@@ -44,10 +44,18 @@ module.exports = async (req, res) => {
       if (audioType === 'video') audio.start = Math.max(0, Number(audioIn.start) || 0);
     }
 
+    const style = ['cartoon', 'stick'].includes(remix.style) ? remix.style : 'cartoon';
+    let characterUrl = '';
+    if (style === 'cartoon') {
+      if (!validHttpUrl(remix.character_url)) return res.status(400).json({ error: 'Upload a character picture for the cartoon style.' });
+      characterUrl = remix.character_url.trim();
+      if (total > 300) return res.status(400).json({ error: 'Cartoon remixes can be at most 5 minutes long in total.' });
+    }
+
     const payload = {
       title: String(body.title || 'Remix').trim().slice(0, 200) || 'Remix',
       orientation: body.orientation === 'portrait' ? 'portrait' : 'landscape',
-      remix: { style: ['cartoon', 'stick'].includes(remix.style) ? remix.style : 'cartoon', clips: cleanClips, audio },
+      remix: { style, character_url: characterUrl || undefined, clips: cleanClips, audio },
     };
     const { data, error } = await sb.from('render_jobs').insert({
       job_type: 'remix_render', priority: 100, payload, status: 'queued', progress: 0,
