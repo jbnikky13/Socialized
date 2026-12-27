@@ -2,7 +2,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { dispatchRenderRequested } = require('../lib/github-app.js');
 
 const MAX_CLIPS = 30;
-const GENRES = ['auto', 'hiphop', 'afrobeats', 'rnb', 'rock', 'gospel', 'chill'];
+const GENRES = ['auto', 'hiphop', 'afrobeats', 'rnb', 'rock', 'gospel', 'chill', 'moody'];
 const MAX_TOTAL_SECONDS = 60 * 60;
 
 function parseJsonBody(req) {
