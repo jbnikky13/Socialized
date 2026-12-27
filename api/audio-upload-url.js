@@ -15,7 +15,11 @@ module.exports = async (req, res) => {
   try {
     const body = typeof req.body === 'object' && req.body ? req.body : JSON.parse(req.body || '{}');
     const type = String(body.content_type || '').toLowerCase();
-    const ext = ALLOWED[type];
+    let ext = ALLOWED[type];
+    if (!ext) {
+      const byName = { mp3: 'mp3', m4a: 'm4a', aac: 'aac', wav: 'wav', ogg: 'ogg', flac: 'flac' };
+      ext = byName[String(body.filename || '').split('.').pop().toLowerCase()];
+    }
     if (!ext) return res.status(400).json({ error: `Unsupported song type: ${type || 'unknown'}. Use MP3, M4A, AAC, WAV, OGG or FLAC.` });
     const size = Number(body.size);
     if (!(size > 0) || size > MAX_BYTES) return res.status(400).json({ error: 'Songs must be between 1 byte and 80 MB.' });
