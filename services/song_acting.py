@@ -21,6 +21,8 @@ from services.character_dance import FPS, add_song, audio_energy
 
 SCENE_FADE = 0.8  # seconds to crossfade between story scenes
 GENRES = ("auto", "hiphop", "afrobeats", "rnb", "rock", "gospel", "chill", "moody")
+# With no figures, lyric lines with no story word take these backgrounds in turn, so each line changes the scene.
+BACKDROPS = ("sea", "night", "moody", "rain", "ghost", "room", "afrobeats")  # no bright scenes: the caption must read
 # Story scenes: a lyric line that names one of these words gets that scene (in this priority order).
 STORY_WORDS = {
     "ghost": ("ghost", "ghosts", "haunt", "haunts", "haunted", "haunting", "spirit", "shadow", "shadows", "memory", "memories"),
@@ -257,6 +259,7 @@ def _gradient(h: int, w: int, top, bottom) -> np.ndarray:
 
 PALETTES = {  # top and bottom colours (BGR) for each genre and story scene
     "moody": ((100, 80, 80), (130, 112, 112)),
+    "sea": ((150, 120, 90), (120, 92, 60)),
     "room": ((95, 80, 100), (120, 108, 125)),
     "ghost": ((62, 40, 66), (100, 66, 90)),
     "rain": ((100, 92, 84), (128, 118, 108)),
@@ -277,7 +280,7 @@ def _jitter(color, rng, amount: int = 18):
 def _scene_items(genre: str, width: int, height: int, rng) -> list[dict]:
     """Things that move over the still background: rain, clouds, bokeh, light beams, dust, and so on."""
     items: list[dict] = []
-    n = {"hiphop": 70, "afrobeats": 40, "rnb": 16, "rock": 12, "gospel": 70, "chill": 14,
+    n = {"sea": 0, "hiphop": 70, "afrobeats": 40, "rnb": 16, "rock": 12, "gospel": 70, "chill": 14,
          "moody": 12, "room": 20, "ghost": 10, "rain": 90, "night": 60}[genre]
     for _ in range(n):
         items.append({
@@ -352,6 +355,13 @@ def make_background(genre: str, width: int, height: int, title: str = "") -> dic
                      (20, 16, 18), cv2.LINE_AA)
     elif genre == "gospel":
         cv2.circle(base, (width // 2, int(height * 0.08)), int(height * 0.16), (200, 250, 255), -1, cv2.LINE_AA)
+    elif genre == "sea":
+        # Sky, horizon, a low sun, and water.
+        horizon = int(height * 0.55)
+        cv2.rectangle(base, (0, horizon), (width, height), PALETTES["sea"][1], -1)
+        sun = base.copy()
+        cv2.circle(sun, (int(width * 0.7), horizon - int(height * 0.04)), int(height * 0.12), (110, 190, 250), -1, cv2.LINE_AA)
+        base = cv2.addWeighted(sun, 0.5, base, 0.5, 0)
     elif genre == "room":
         # A window with moonlight coming in, and a floor.
         wx0, wy0, wx1, wy1 = int(width * 0.12), int(height * 0.12), int(width * 0.46), int(height * 0.5)
@@ -409,6 +419,14 @@ def animated_frame(scene: dict, t: float, width: int, height: int) -> np.ndarray
             sway = math.sin(t * 0.8 + k * 2.0) * width * 0.12
             tri = np.array([[width // 2, 0], [int(x0 + sway), height], [int(x0 + sway + width * 0.08), height]], np.int32)
             cv2.fillPoly(layer, [tri], (150, 150, 190), cv2.LINE_AA)
+    if genre == "sea":
+        # Wave lines rolling across the water, each one moving at its own pace.
+        horizon = int(height * 0.55)
+        for k in range(16):
+            y = horizon + int((height - horizon) * (k + 0.5) / 16)
+            amp = 4 + k * 1.2
+            pts = [(x, int(y + amp * math.sin(x / (width * 0.08) + t * (1.2 + 0.08 * k)))) for x in range(0, width + 40, 40)]
+            cv2.polylines(layer, [np.array(pts, np.int32)], False, (200, 190, 170), 2, cv2.LINE_AA)
     if genre == "gospel":
         for k in range(14):
             ang = math.radians(-80 + k * 11 + t * 4)
@@ -418,7 +436,7 @@ def animated_frame(scene: dict, t: float, width: int, height: int) -> np.ndarray
     if genre == "hiphop":
         pulse = 0.5 + 0.5 * math.sin(t * 3)
         cv2.line(layer, (0, int(height * 0.3)), (width, int(height * 0.36)), (255, 255, int(120 + 135 * pulse)), 3, cv2.LINE_AA)
-    alpha = 0.35 if genre in ("rnb", "rock", "chill", "afrobeats", "moody", "room", "ghost", "rain", "night") else 0.45
+    alpha = 0.35 if genre in ("rnb", "rock", "chill", "afrobeats", "moody", "room", "ghost", "rain", "night", "sea") else 0.45
     return cv2.addWeighted(layer, alpha, frame, 1 - alpha, 0)
 
 
@@ -431,13 +449,18 @@ def story_for(text: str) -> str | None:
     return None
 
 
-def story_timeline(segments: list[dict], default: str, title: str = "") -> list[dict]:
-    """[{'start','end','key'}] per lyric line: its story scene, else the genre's scene."""
+def story_timeline(segments: list[dict], default: str, title: str = "", cycle: bool = False) -> list[dict]:
+    """[{'start','end','key'}] per lyric line: its story scene, else the genre's scene.
+
+    With cycle=True (no figures), lines without a story word take the next backdrop in turn.
+    """
     fallback = story_for(title) or default
     spans = []
-    for seg in segments:
-        spans.append({"start": float(seg["start"]), "end": float(seg["end"]),
-                      "key": story_for(seg["text"]) or fallback})
+    for i, seg in enumerate(segments):
+        key = story_for(seg["text"])
+        if key is None:
+            key = BACKDROPS[i % len(BACKDROPS)] if cycle else fallback
+        spans.append({"start": float(seg["start"]), "end": float(seg["end"]), "key": key})
     return spans
 
 
@@ -467,7 +490,7 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
     if not ffmpeg:
         raise RuntimeError("FFmpeg is required for lyric acting.")
     seconds = max(2.0, float(seconds))
-    figures = max(1, min(3, int(figures)))
+    figures = max(0, min(3, int(figures)))
     genre = genre if genre in GENRES and genre != "auto" else "chill"
     if segments is None:
         segments = transcribe(song)
@@ -477,7 +500,7 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
     moods = [s for s in timeline if s["kind"] == "mood"]
     texts = [(s["start"], s["end"], _ascii(s["text"])) for s in segments]
 
-    unit = height * {1: 0.72, 2: 0.6, 3: 0.52}[figures]
+    unit = height * {0: 0.72, 1: 0.72, 2: 0.6, 3: 0.52}[figures]
     base_y = height * 0.92 - (LEG_U + LEG_L) * unit
     xs = [width * (i + 1) / (figures + 1) for i in range(figures)]
     scenes: dict[str, dict] = {}
@@ -487,7 +510,7 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
             scenes[key] = make_background(key, width, height, title)
         return scenes[key]
 
-    spans = story_timeline(segments, genre, title)
+    spans = story_timeline(segments, genre, title, cycle=figures == 0)
     out = Path(out)
     silent = out.with_name(f"{out.stem}_silent.mp4")
     cmd = [ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
