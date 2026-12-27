@@ -46,11 +46,11 @@ module.exports = async (req, res) => {
 
     const style = ['cartoon', 'stick'].includes(remix.style) ? remix.style : 'cartoon';
     let characterUrl = '';
-    if (style === 'cartoon') {
-      if (!validHttpUrl(remix.character_url)) return res.status(400).json({ error: 'Upload a character picture for the cartoon style.' });
+    if (remix.character_url) {
+      if (!validHttpUrl(remix.character_url)) return res.status(400).json({ error: 'The character picture needs a complete http(s) URL.' });
       characterUrl = remix.character_url.trim();
-      if (total > 300) return res.status(400).json({ error: 'Cartoon remixes can be at most 5 minutes long in total.' });
     }
+    if (style === 'cartoon' && total > 300) return res.status(400).json({ error: 'Cartoon remixes can be at most 5 minutes long in total.' });
 
     const payload = {
       title: String(body.title || 'Remix').trim().slice(0, 200) || 'Remix',
