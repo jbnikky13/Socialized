@@ -228,56 +228,120 @@ def _gradient(h: int, w: int, top, bottom) -> np.ndarray:
     return np.repeat(col, w, axis=1).astype(np.uint8)
 
 
-def make_background(genre: str, width: int, height: int) -> np.ndarray:
-    """A still background for the genre, in BGR. Shapes use a fixed seed so they repeat."""
-    rng = np.random.default_rng(7)
+PALETTES = {  # top and bottom colours (BGR) for each genre
+    "hiphop": ((50, 22, 18), (95, 30, 60)),
+    "afrobeats": ((60, 110, 230), (120, 60, 200)),
+    "rnb": ((40, 10, 25), (95, 30, 70)),
+    "rock": ((14, 10, 10), (48, 36, 40)),
+    "gospel": ((250, 250, 255), (130, 205, 250)),
+    "chill": ((245, 232, 225), (225, 240, 245)),
+}
+
+
+def _jitter(color, rng, amount: int = 18):
+    return tuple(int(min(255, max(0, c + rng.integers(-amount, amount + 1)))) for c in color)
+
+
+def _scene_items(genre: str, width: int, height: int, rng) -> list[dict]:
+    """Things that move over the still background: rain, clouds, bokeh, light beams, dust, and so on."""
+    items: list[dict] = []
+    n = {"hiphop": 70, "afrobeats": 40, "rnb": 16, "rock": 12, "gospel": 70, "chill": 14}[genre]
+    for _ in range(n):
+        items.append({
+            "x": float(rng.uniform(0, width)), "y": float(rng.uniform(0, height)),
+            "r": float(rng.uniform(height * 0.01, height * 0.06)),
+            "vx": float(rng.uniform(-30, 30)), "vy": float(rng.uniform(-40, 40)),
+            "phase": float(rng.uniform(0, 2 * math.pi)),
+            "color": _jitter((255, 255, 255), rng, 40),
+        })
     if genre == "hiphop":
-        img = _gradient(height, width, (50, 22, 18), (95, 30, 60))
-        for _ in range(26):
-            bw = int(rng.integers(width // 30, width // 12))
-            bh = int(rng.integers(height // 8, height // 2))
-            x = int(rng.integers(0, width))
-            cv2.rectangle(img, (x, height - bh), (x + bw, height), (30, 14, 22), -1)
-        cv2.line(img, (0, int(height * 0.78)), (width, int(height * 0.78)), (255, 0, 200), 3, cv2.LINE_AA)
-        cv2.line(img, (0, int(height * 0.3)), (width, int(height * 0.36)), (255, 255, 0), 2, cv2.LINE_AA)
+        for it in items:
+            it.update(r=float(rng.uniform(height * 0.02, height * 0.05)), vy=float(rng.uniform(420, 600)), vx=0.0)
     elif genre == "afrobeats":
-        img = _gradient(height, width, (60, 110, 230), (120, 60, 200))
-        cv2.circle(img, (int(width * 0.7), int(height * 0.5)), int(height * 0.14), (80, 190, 255), -1, cv2.LINE_AA)
+        for it in items:
+            it.update(vx=float(rng.uniform(14, 40)), vy=0.0, r=float(rng.uniform(height * 0.05, height * 0.12)))
+    elif genre == "gospel":
+        for it in items:
+            it.update(vx=float(rng.uniform(-6, 6)), vy=float(rng.uniform(-22, -8)), r=float(rng.uniform(2, height * 0.006)))
+    return items
+
+
+def _windows(base: np.ndarray, rng, height: int) -> None:
+    """Lit windows on the city skyline for the hip-hop scene."""
+    h, w = base.shape[:2]
+    for _ in range(26):
+        bw = int(rng.integers(w // 30, w // 12))
+        bh = int(rng.integers(h // 8, h // 2))
+        x = int(rng.integers(0, w))
+        cv2.rectangle(base, (x, h - bh), (x + bw, h), (30, 14, 22), -1)
+        for wy in range(h - bh + 10, h - 10, 22):
+            for wx in range(x + 6, x + bw - 6, 16):
+                if rng.random() < 0.35:
+                    cv2.rectangle(base, (wx, wy), (wx + 6, wy + 9), (90, 210, 255), -1)
+
+
+def make_background(genre: str, width: int, height: int, title: str = "") -> dict:
+    """A still base for the genre, with per-song colour variation (seeded by the title), plus moving items."""
+    seed = sum(ord(c) * (i + 1) for i, c in enumerate(title or "x")) % 100000
+    rng = np.random.default_rng(seed)
+    top, bottom = PALETTES.get(genre, PALETTES["chill"])
+    base = _gradient(height, width, _jitter(top, rng), _jitter(bottom, rng))
+    if genre == "hiphop":
+        _windows(base, rng, height)
+        cv2.line(base, (0, int(height * 0.78)), (width, int(height * 0.78)), (255, 0, 200), 3, cv2.LINE_AA)
+    elif genre == "afrobeats":
+        sun = (int(width * 0.7), int(height * 0.5))
+        for rad, alpha in ((int(height * 0.26), 0.18), (int(height * 0.19), 0.3), (int(height * 0.14), 1.0)):
+            layer = base.copy()
+            cv2.circle(layer, sun, rad, (80, 190, 255), -1, cv2.LINE_AA)
+            base = cv2.addWeighted(layer, alpha, base, 1 - alpha, 0)
         dune = np.array([[0, height], [0, int(height * 0.82)], [width // 3, int(height * 0.76)],
                          [width * 2 // 3, int(height * 0.84)], [width, int(height * 0.78)], [width, height]], np.int32)
-        cv2.fillPoly(img, [dune], (40, 60, 120), cv2.LINE_AA)
-    elif genre == "rnb":
-        img = _gradient(height, width, (40, 10, 25), (95, 30, 70))
-        overlay = img.copy()
-        for _ in range(18):
-            cx, cy = int(rng.integers(0, width)), int(rng.integers(0, height))
-            rad = int(rng.integers(height // 12, height // 4))
-            cv2.circle(overlay, (cx, cy), rad, (140, 90, 200), -1, cv2.LINE_AA)
-        img = cv2.addWeighted(overlay, 0.22, img, 0.78, 0)
+        cv2.fillPoly(base, [dune], (40, 60, 120), cv2.LINE_AA)
     elif genre == "rock":
-        img = _gradient(height, width, (14, 10, 10), (40, 30, 34))
-        overlay = img.copy()
-        for x0, x1 in ((width * 0.15, width * 0.3), (width * 0.7, width * 0.85)):
-            tri = np.array([[width // 2, 0], [int(x0), height], [int(x1), height]], np.int32)
-            cv2.fillPoly(overlay, [tri], (150, 150, 190), cv2.LINE_AA)
-        img = cv2.addWeighted(overlay, 0.25, img, 0.75, 0)
+        cv2.fillPoly(base, [np.array([[0, height], [0, int(height * 0.9)], [width, int(height * 0.9)], [width, height]], np.int32)],
+                     (20, 16, 18), cv2.LINE_AA)
     elif genre == "gospel":
-        img = _gradient(height, width, (250, 250, 255), (120, 200, 250))
-        overlay = img.copy()
-        for k in range(18):
-            ang = math.radians(-70 + k * 8)
+        cv2.circle(base, (width // 2, int(height * 0.08)), int(height * 0.16), (200, 250, 255), -1, cv2.LINE_AA)
+    return {"base": base, "items": _scene_items(genre, width, height, rng), "genre": genre, "seed": seed}
+
+
+def animated_frame(scene: dict, t: float, width: int, height: int) -> np.ndarray:
+    """One frame of the background at time t: the still base with the moving items drawn on top."""
+    frame = scene["base"].copy()
+    genre = scene["genre"]
+    layer = frame.copy()
+    for it in scene["items"]:
+        x = (it["x"] + it["vx"] * t) % width
+        y = (it["y"] + it["vy"] * t) % height
+        if genre == "hiphop":
+            cv2.line(layer, (int(x), int(y)), (int(x), int(y + it["r"] * 2.5)), (230, 230, 255), 2, cv2.LINE_AA)
+        elif genre == "afrobeats":
+            cv2.ellipse(layer, (int(x), int(y)), (int(it["r"] * 1.8), int(it["r"] * 0.7)), 0, 0, 360, (255, 245, 255), -1, cv2.LINE_AA)
+        elif genre == "gospel":
+            twinkle = 0.5 + 0.5 * math.sin(t * 2 + it["phase"])
+            cv2.circle(layer, (int(x), int(y)), max(1, int(it["r"] * (0.6 + twinkle))), (230, 250, 255), -1, cv2.LINE_AA)
+        elif genre == "rock":
+            # Slow drifting haze.
+            cv2.circle(layer, (int(x), int(y)), int(it["r"] * 2), (95, 90, 105), -1, cv2.LINE_AA)
+        else:
+            cv2.circle(layer, (int(x), int(y)), int(it["r"]), it["color"], -1, cv2.LINE_AA)
+    if genre == "rock":
+        for k, x0 in enumerate((width * 0.12, width * 0.88)):
+            sway = math.sin(t * 0.8 + k * 2.0) * width * 0.12
+            tri = np.array([[width // 2, 0], [int(x0 + sway), height], [int(x0 + sway + width * 0.08), height]], np.int32)
+            cv2.fillPoly(layer, [tri], (150, 150, 190), cv2.LINE_AA)
+    if genre == "gospel":
+        for k in range(14):
+            ang = math.radians(-80 + k * 11 + t * 4)
             x2 = int(width / 2 + math.cos(ang) * width)
-            y2 = int(height * 0.1 + abs(math.sin(ang)) * height * 1.4)
-            cv2.line(overlay, (width // 2, 0), (x2, y2), (200, 250, 255), 26, cv2.LINE_AA)
-        img = cv2.addWeighted(overlay, 0.35, img, 0.65, 0)
-    else:  # chill / default: the cream background used by the other renders
-        img = np.full((height, width, 3), (225, 240, 245), dtype=np.uint8)
-        overlay = img.copy()
-        for _ in range(10):
-            cx, cy = int(rng.integers(0, width)), int(rng.integers(0, height))
-            cv2.circle(overlay, (cx, cy), int(rng.integers(height // 10, height // 4)), (200, 225, 240), -1, cv2.LINE_AA)
-        img = cv2.addWeighted(overlay, 0.3, img, 0.7, 0)
-    return img
+            y2 = int(height * 0.08 + abs(math.sin(ang)) * height * 1.3)
+            cv2.line(layer, (width // 2, int(height * 0.08)), (x2, y2), (210, 250, 255), 22, cv2.LINE_AA)
+    if genre == "hiphop":
+        pulse = 0.5 + 0.5 * math.sin(t * 3)
+        cv2.line(layer, (0, int(height * 0.3)), (width, int(height * 0.36)), (255, 255, int(120 + 135 * pulse)), 3, cv2.LINE_AA)
+    alpha = 0.35 if genre in ("rnb", "rock", "chill", "afrobeats") else 0.45
+    return cv2.addWeighted(layer, alpha, frame, 1 - alpha, 0)
 
 
 def _smooth(current: dict, target: dict, dt: float) -> dict:
@@ -286,7 +350,8 @@ def _smooth(current: dict, target: dict, dt: float) -> dict:
 
 
 def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: float,
-                       segments: list[dict] | None = None, genre: str = "auto", figures: int = 1) -> Path:
+                       segments: list[dict] | None = None, genre: str = "auto", figures: int = 1,
+                       title: str = "") -> Path:
     """Render stick figures acting the lyrics over the song, on a genre background, and mux the song in."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -305,7 +370,7 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
     unit = height * {1: 0.72, 2: 0.6, 3: 0.52}[figures]
     base_y = height * 0.92 - (LEG_U + LEG_L) * unit
     xs = [width * (i + 1) / (figures + 1) for i in range(figures)]
-    background = make_background(genre, width, height)
+    scene = make_background(genre, width, height, title)
     out = Path(out)
     silent = out.with_name(f"{out.stem}_silent.mp4")
     cmd = [ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
@@ -320,7 +385,7 @@ def render_song_acting(song: Path, out: Path, width: int, height: int, seconds: 
             e = float(energy[i])
             lead = next((s for s in actions if s["start"] <= t < s["end"]), None)
             mood = next((s for s in moods if s["start"] <= t < s["end"]), None)
-            frame = background.copy()
+            frame = animated_frame(scene, t, width, height)
             for k in range(figures):
                 if k == 0 and lead is not None:
                     target = _pose(lead["name"], t - lead["start"], lead["end"] - lead["start"], e, lead["seed"])
