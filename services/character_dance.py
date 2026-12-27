@@ -134,3 +134,27 @@ def song_seconds(audio_path: Path, cap: float = 600.0) -> float:
     if p.returncode != 0 or not p.stdout.strip():
         raise RuntimeError("Could not read the song's length.")
     return max(2.0, min(float(p.stdout.strip()), cap))
+
+
+def silent_energy(duration: float) -> np.ndarray:
+    """A steady 120 BPM pulse for remixes with no soundtrack."""
+    frames = int(duration * FPS)
+    t = np.arange(frames) / FPS
+    return (0.25 + 0.2 * (0.5 + 0.5 * np.sin(2 * np.pi * 2 * t))).astype(np.float64)
+
+
+def render_character_remix(character_path: Path, soundtrack, seconds: float, out: Path, width: int, height: int) -> Path:
+    """Animate one character to a soundtrack (or a steady pulse) for `seconds`, writing an MP4 to out."""
+    img = cv2.imread(str(character_path), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("Could not read the character picture.")
+    character = cutout(img)
+    energy = audio_energy(Path(soundtrack), seconds) if soundtrack else silent_energy(seconds)
+    silent = out.with_name(f"{out.stem}_silent.mp4")
+    render_dance(character, energy, silent, width, height)
+    if soundtrack:
+        add_song(silent, Path(soundtrack), out)
+    else:
+        silent.replace(out)
+    return out
+
