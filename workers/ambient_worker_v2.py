@@ -10,6 +10,8 @@ from services.captions import add_captions, captions_from_payload
 from services.story_video import render_story, story_seconds
 from services.remix_video import render_remix, remix_seconds
 from services.character_dance import render_character_remix
+from services.song_acting import render_song_acting
+from services.character_dance import song_seconds as _song_seconds
 from services.stick_figure import footage_has_person
 DEFAULT_CHARACTER=Path(__file__).resolve().parent.parent/'assets'/'default_character.jpg'
 
@@ -223,8 +225,26 @@ def claim_job(job_id=None):
  if not rows:return None
  job=rows[0]; update_job(job['id'],status='processing',progress=5); return job
 
+def process_lyrics(job):
+ job_id=job['id']; payload=job.get('payload') or {}; remix=payload.get('remix') or {}; title=str(payload.get('title') or 'Lyric Acting'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED LYRICS')
+ audio_spec=remix.get('audio') or {}
+ if str(audio_spec.get('type') or '')!='song' or not audio_spec.get('url'): raise ValueError('Lyric acting needs a song.')
+ W,H=(720,1280) if str(payload.get('orientation','landscape')).lower()=='portrait' else (1280,720)
+ with tempfile.TemporaryDirectory(prefix='socialized-') as td:
+  root=Path(td); output=root/'lyrics.mp4'; frame=root/'frame.jpg'; thumb=root/'thumbnail.jpg'
+  update_job(job_id,progress=10); song=download_audio(str(audio_spec['url']),root/'song.audio'); update_job(job_id,progress=25)
+  seconds=min(300.0,_song_seconds(song,cap=300.0))
+  render_song_acting(song,output,W,H,seconds); update_job(job_id,progress=85)
+  validate_mp4(output,seconds/3600,W,H,min_seconds=0.5)
+  subprocess.run(['ffmpeg','-v','error','-y','-ss','1','-i',str(output),'-frames:v','1',str(frame)],check=True)
+  generate_thumbnail(frame,thumb,title,label); update_job(job_id,progress=90)
+  video_path=f'jobs/{job_id}/lyrics.mp4'; thumb_path=f'jobs/{job_id}/thumbnail.jpg'
+  video_url=upload(output,video_path,'video/mp4',job_id,90,96); thumb_url=upload(thumb,thumb_path,'image/jpeg',job_id,96,99)
+  update_job(job_id,status='completed',progress=100,result={'title':title,'public_url':video_url,'video_url':video_url,'thumbnail_url':thumb_url,'video_storage_path':video_path,'thumbnail_storage_path':thumb_path,'duration_seconds':seconds,'soundscape':'lyrics','style':'stick','kind':'lyric_acting'})
+
 def process_remix(job):
  job_id=job['id']; payload=job.get('payload') or {}; remix=payload.get('remix') or {}; title=str(payload.get('title') or 'Remix'); label=str(payload.get('thumbnail_label') or 'SOCIALIZED REMIX')
+ if remix.get('mode')=='lyrics': return process_lyrics(job)
  clips_in=remix.get('clips') or []
  if not clips_in: raise ValueError('Remix job has no clips.')
  if len(clips_in)>30: raise ValueError('Remixes are limited to 30 clips.')

@@ -23,7 +23,8 @@ module.exports = async (req, res) => {
     const body = parseJsonBody(req);
     const remix = body.remix || {};
     const clips = Array.isArray(remix.clips) ? remix.clips : [];
-    if (!clips.length) return res.status(400).json({ error: 'Add at least one clip.' });
+    const lyricsMode = remix.mode === 'lyrics';
+    if (!clips.length && !lyricsMode) return res.status(400).json({ error: 'Add at least one clip.' });
     if (clips.length > MAX_CLIPS) return res.status(400).json({ error: `Remixes are limited to ${MAX_CLIPS} clips.` });
     let total = 0;
     const cleanClips = clips.map((c, i) => {
@@ -33,7 +34,7 @@ module.exports = async (req, res) => {
       total += end - start;
       return { source_url: c.source_url.trim(), start, end };
     });
-    if (total > MAX_TOTAL_SECONDS) return res.status(400).json({ error: 'A remix can be at most 60 minutes long in total.' });
+    if (!lyricsMode && total > MAX_TOTAL_SECONDS) return res.status(400).json({ error: 'A remix can be at most 60 minutes long in total.' });
 
     const audioIn = remix.audio || { type: 'none' };
     const audioType = ['none', 'song', 'video'].includes(audioIn.type) ? audioIn.type : 'none';
@@ -44,7 +45,8 @@ module.exports = async (req, res) => {
       if (audioType === 'video') audio.start = Math.max(0, Number(audioIn.start) || 0);
     }
 
-    const style = ['cartoon', 'stick'].includes(remix.style) ? remix.style : 'cartoon';
+    if (lyricsMode && audioType !== 'song') return res.status(400).json({ error: 'Lyric acting needs a song from your library.' });
+    const style = lyricsMode ? 'stick' : (['cartoon', 'stick'].includes(remix.style) ? remix.style : 'cartoon');
     let characterUrl = '';
     if (remix.character_url) {
       if (!validHttpUrl(remix.character_url)) return res.status(400).json({ error: 'The character picture needs a complete http(s) URL.' });
@@ -55,7 +57,7 @@ module.exports = async (req, res) => {
     const payload = {
       title: String(body.title || 'Remix').trim().slice(0, 200) || 'Remix',
       orientation: body.orientation === 'portrait' ? 'portrait' : 'landscape',
-      remix: { style, character_url: characterUrl || undefined, clips: cleanClips, audio },
+      remix: { mode: lyricsMode ? 'lyrics' : 'video', style, character_url: characterUrl || undefined, clips: cleanClips, audio },
     };
     const { data, error } = await sb.from('render_jobs').insert({
       job_type: 'remix_render', priority: 100, payload, status: 'queued', progress: 0,
