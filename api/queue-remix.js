@@ -2,6 +2,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { dispatchRenderRequested } = require('../lib/github-app.js');
 
 const MAX_CLIPS = 30;
+const GENRES = ['auto', 'hiphop', 'afrobeats', 'rnb', 'rock', 'gospel', 'chill'];
 const MAX_TOTAL_SECONDS = 60 * 60;
 
 function parseJsonBody(req) {
@@ -57,7 +58,11 @@ module.exports = async (req, res) => {
     const payload = {
       title: String(body.title || 'Remix').trim().slice(0, 200) || 'Remix',
       orientation: body.orientation === 'portrait' ? 'portrait' : 'landscape',
-      remix: { mode: lyricsMode ? 'lyrics' : 'video', style, character_url: characterUrl || undefined, clips: cleanClips, audio },
+      remix: {
+        mode: lyricsMode ? 'lyrics' : 'video', style, character_url: characterUrl || undefined, clips: cleanClips, audio,
+        genre: lyricsMode && GENRES.includes(remix.genre) ? remix.genre : undefined,
+        figures: lyricsMode ? Math.min(3, Math.max(1, Number(remix.figures) || 1)) : undefined,
+      },
     };
     const { data, error } = await sb.from('render_jobs').insert({
       job_type: 'remix_render', priority: 100, payload, status: 'queued', progress: 0,
