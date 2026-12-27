@@ -63,12 +63,30 @@ def _ascii(text: str) -> str:
     return text.encode("ascii", "ignore").decode("ascii").strip()
 
 
+def _decode_16k(song: Path) -> np.ndarray:
+    """Decode the song to 16 kHz mono float32 with ffmpeg.
+
+    faster-whisper's own decoder calls PyAV's open() with options that some PyAV
+    versions reject ("unexpected keyword argument 'metadata_errors'"), so we decode
+    here and hand the samples to the model directly.
+    """
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(song), "-vn", "-ac", "1", "-ar", "16000",
+         "-f", "f32le", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError(f"ffmpeg could not decode the song: {proc.stderr.decode(errors='replace')[-300:]}")
+    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
 def transcribe(song: Path) -> list[dict]:
     """Return [{'start','end','text','words':[{'start','end','word'}]}] from the song's vocals."""
     from faster_whisper import WhisperModel
 
     model = WhisperModel("base", device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(str(song), word_timestamps=True, vad_filter=True)
+    audio = _decode_16k(song)
+    segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True)
     out = []
     for seg in segments:
         words = [{"start": float(w.start), "end": float(w.end), "word": w.word.strip()} for w in (seg.words or [])]
